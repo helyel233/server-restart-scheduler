@@ -4,7 +4,7 @@
 # ------------------------------------------------------------
 #  小白专用: 所有设置都在交互菜单中完成, 不需要输入任何参数。
 #  功能:
-#   1. 选择重启类型: 每小时 / 每6小时 / 每天 / 每3天 / 每周
+#   1. 选择重启类型: 每小时 / 每6小时 / 每天 / 每3天 / 每周 / 每30天
 #   2. 选择第一次重启时机 (以北京时间 GMT+8 为准):
 #      立即 / 5分钟 / 10分钟 / 30分钟 / 1小时 / 6小时 / 12小时 / 18小时 / 24小时
 #   3. 自动检测服务器时区, 换算为服务器本地时间后写入 Cron
@@ -89,11 +89,12 @@ show_menu() {
     echo "   [3] 每天重启一次"
     echo "   [4] 每 3 天重启一次"
     echo "   [5] 每周重启一次"
+    echo "   [6] 每 30 天重启一次"
     echo " 管理:"
-    echo "   [6] 查看当前计划 (含最近重启记录)"
-    echo "   [7] 取消定时重启"
+    echo "   [7] 查看当前计划 (含最近重启记录)"
+    echo "   [8] 取消定时重启"
     echo " 其他:"
-    echo "   [8] 立即重启服务器 (慎用! 马上重启, 不等待)"
+    echo "   [9] 立即重启服务器 (慎用! 马上重启, 不等待)"
     echo "   [0] 退出"
     echo "--------------------------------------------------"
 }
@@ -163,6 +164,7 @@ TYPE_NAMES[2]="每6小时"
 TYPE_NAMES[3]="每天"
 TYPE_NAMES[4]="每3天"
 TYPE_NAMES[5]="每周"
+TYPE_NAMES[6]="每30天"
 
 build_plan() {
     local type="$1" epoch min hour dow dom d
@@ -178,6 +180,9 @@ build_plan() {
         4) d=$((dom % 3)); [ "$d" -eq 0 ] && d=3
            CRON_EXPR="$min $hour $d-31/3 * *" ;;
         5) CRON_EXPR="$min $hour * * $dow" ;;
+        # shortcut: 用每月固定日期近似每30天(29-31号落到28号防2月跳过), 需精确30天间隔时改用 systemd timer
+        6) [ "$dom" -gt 28 ] && dom=28
+           CRON_EXPR="$min $hour $dom * *" ;;
     esac
     LOCAL_TIME="$(epoch_to_local "$epoch")"
     return 0
@@ -233,6 +238,13 @@ format_plan() {
         echo "   重启频率  : 每周重启一次"
         echo "   执行时间  : 每${DOW_NAMES[$bj_w]} $bj_hm (北京时间 GMT+8)"
         echo "   服务器时间: 每${DOW_NAMES[$dow]} $loc_hm ($tz)"
+    elif [[ "$m" =~ ^[0-9]+$ ]] && [[ "$h" =~ ^[0-9]+$ ]] && [[ "$dom" =~ ^[0-9]+$ ]] && [ "$mon" = "*" ] && [ "$dow" = "*" ]; then
+        loc_hm="$(printf '%02d:%02d' "$((10#$h))" "$((10#$m))")"
+        e=$(date -d "2026-01-$(printf '%02d' "$((10#$dom))") $loc_hm" +%s)
+        bj_hm="$(date -u -d "@$((e + 28800))" '+%H:%M')"
+        echo "   重启频率  : 每 30 天重启一次 (按每月固定日期执行)"
+        echo "   执行时间  : 每月 $(date -u -d "@$((e + 28800))" '+%-d') 日 $bj_hm (北京时间 GMT+8)"
+        echo "   服务器时间: 每月 $((10#$dom)) 日 $loc_hm ($tz)"
     else
         echo "   自定义计划: $1"
         return
@@ -289,7 +301,7 @@ while :; do
     show_menu
     read -r -p " 请输入编号: " choice || exit 0
     case "$choice" in
-        1|2|3|4|5)
+        1|2|3|4|5|6)
             TYPE="$choice"
             echo ""
             echo " 你选择了: ${TYPE_NAMES[$TYPE]}重启一次"
@@ -314,7 +326,7 @@ while :; do
                 ok "安装完成! 之后随时可以:"
                 echo "   打开菜单: sudo restart"
                 echo "   查看日志: tail -f $LOG_FILE"
-                echo "   取消计划: 打开菜单选 [7]"
+                echo "   取消计划: 打开菜单选 [8]"
                 if [ "$DELAY_SECONDS" -eq 0 ]; then
                     run_first_restart_now
                 fi
@@ -325,7 +337,7 @@ while :; do
                 continue ;;
             esac
             ;;
-        6)
+        7)
             echo ""
             if crontab -l 2>/dev/null | grep -q "$RUNNER_NAME"; then
                 echo " 当前定时重启计划:"
@@ -345,7 +357,7 @@ while :; do
             echo ""
             read -r -p " 按回车返回菜单..." _tmp
             ;;
-        7)
+        8)
             echo ""
             if ( crontab -l 2>/dev/null | grep -v "$RUNNER_NAME" ) | crontab -; then
                 ok "已取消定时重启计划。"
@@ -356,7 +368,7 @@ while :; do
             echo ""
             read -r -p " 按回车返回菜单..." _tmp
             ;;
-        8)
+        9)
             echo ""
             warn "即将立即重启服务器! 所有未保存数据可能丢失。"
             read -r -p " 确认请输入 yes: " ans
