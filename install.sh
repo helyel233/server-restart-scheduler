@@ -25,14 +25,16 @@ fi
 
 # ---------- 下载函数 (curl 优先, 退化 wget) ----------
 fetch() {
+    local tmp="${2}.tmp"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$1" -o "$2"
+        curl -fsSL "$1" -o "$tmp" || { rm -f "$tmp"; return 1; }
     elif command -v wget >/dev/null 2>&1; then
-        wget -qO "$2" "$1"
+        wget -qO "$tmp" "$1" || { rm -f "$tmp"; return 1; }
     else
         echo "[错误] 系统缺少 curl 和 wget, 无法下载脚本。" >&2
         exit 1
     fi
+    mv -f "$tmp" "$2"
 }
 
 echo "[1/3] 下载主脚本 restart_scheduler.sh ..."

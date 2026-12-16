@@ -5,6 +5,7 @@
 #  到点后由 Cron 调用, 负责写日志并执行重启。
 #  如需修改"重启时做什么", 直接编辑服务器上的这个文件即可。
 # ============================================================
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 LOG="/var/log/server_restart.log"
 
 echo "$(date '+%Y-%m-%d %H:%M:%S') [$(hostname)] 定时重启触发, 服务器即将重启..." >> "$LOG"

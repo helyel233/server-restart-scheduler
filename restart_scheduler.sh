@@ -41,6 +41,12 @@ if ! date -d "@0" "+%F %T" >/dev/null 2>&1; then
     exit 1
 fi
 
+# 3. 需要 crontab (cron / cronie)
+if ! command -v crontab >/dev/null 2>&1; then
+    err "未找到 crontab 命令, 请先安装 cron (Debian/Ubuntu: sudo apt install -y cron; CentOS/Rocky: sudo yum install -y cronie)。"
+    exit 1
+fi
+
 # ---------- 时间工具函数 ----------
 # 当前北京时间 (GMT+8)
 get_bj_now() {
@@ -161,7 +167,6 @@ TYPE_NAMES[5]="每周"
 build_plan() {
     local type="$1" epoch min hour dow dom d
     epoch=$(bj_to_epoch "$FIRST_TIME") || { err "时间解析失败"; return 1; }
-    PLAN_EPOCH=$epoch
     min=$(date -d "@$epoch" "+%M")
     hour=$((10#$(date -d "@$epoch" "+%H")))
     dow=$(date -d "@$epoch" "+%w")          # 0=周日 ... 6=周六
@@ -178,6 +183,63 @@ build_plan() {
     return 0
 }
 
+DOW_NAMES=("周日" "周一" "周二" "周三" "周四" "周五" "周六")
+
+# 把 cron 行翻译为小白能看懂的中文说明 (兼容脚本生成的 5 种规则)
+format_plan() {
+    local m h dom mon dow _rest tz e bj_hm loc_hm bj_w cur_w diff
+    read -r m h dom mon dow _rest <<< "$1"
+    tz="$(date '+%Z')"
+
+    if [[ "$m" =~ ^[0-9]+$ ]] && [ "$h" = "*" ] && [ "$dom" = "*" ] && [ "$mon" = "*" ] && [ "$dow" = "*" ]; then
+        e=$(date -d "$(date +%F) 00:$(printf '%02d' "$((10#$m))")" +%s)
+        echo "   重启频率  : 每小时重启一次"
+        echo "   执行时间  : 每小时第 $(date -u -d "@$((e + 28800))" '+%M') 分 (北京时间 GMT+8)"
+        echo "   服务器时间: 每小时第 $(printf '%02d' "$((10#$m))") 分 ($tz)"
+    elif [[ "$m" =~ ^[0-9]+$ ]] && [[ "$h" =~ ^([0-5])-23/6$ ]] && [ "$dom" = "*" ] && [ "$mon" = "*" ] && [ "$dow" = "*" ]; then
+        local base="${BASH_REMATCH[1]}" i lh bj_list="" loc_list=""
+        for i in 0 6 12 18; do
+            lh=$((10#$base + i))
+            e=$(date -d "$(date +%F) $(printf '%02d:%02d' "$lh" "$((10#$m))")" +%s)
+            bj_list+="$(date -u -d "@$((e + 28800))" '+%H:%M')"$'\n'
+            loc_list+="$(printf '%02d:%02d' "$lh" "$((10#$m))") / "
+        done
+        bj_list="$(printf '%s' "$bj_list" | sort | paste -sd '/' - | sed 's|/| / |g')"
+        echo "   重启频率  : 每 6 小时重启一次"
+        echo "   执行时间  : 每天 $bj_list (北京时间 GMT+8)"
+        echo "   服务器时间: 每天 ${loc_list% / } ($tz)"
+    elif [[ "$m" =~ ^[0-9]+$ ]] && [[ "$h" =~ ^[0-9]+$ ]] && [ "$dom" = "*" ] && [ "$mon" = "*" ] && [ "$dow" = "*" ]; then
+        loc_hm="$(printf '%02d:%02d' "$((10#$h))" "$((10#$m))")"
+        e=$(date -d "$(date +%F) $loc_hm" +%s)
+        bj_hm="$(date -u -d "@$((e + 28800))" '+%H:%M')"
+        echo "   重启频率  : 每天重启一次"
+        echo "   执行时间  : 每天 $bj_hm (北京时间 GMT+8)"
+        echo "   服务器时间: 每天 $loc_hm ($tz)"
+    elif [[ "$m" =~ ^[0-9]+$ ]] && [[ "$h" =~ ^[0-9]+$ ]] && [[ "$dom" =~ ^[0-9]+-31/3$ ]] && [ "$mon" = "*" ] && [ "$dow" = "*" ]; then
+        loc_hm="$(printf '%02d:%02d' "$((10#$h))" "$((10#$m))")"
+        e=$(date -d "$(date +%F) $loc_hm" +%s)
+        bj_hm="$(date -u -d "@$((e + 28800))" '+%H:%M')"
+        echo "   重启频率  : 每 3 天重启一次"
+        echo "   执行时间  : 每隔 3 天 $bj_hm (北京时间 GMT+8)"
+        echo "   服务器时间: 每隔 3 天 $loc_hm ($tz)"
+    elif [[ "$m" =~ ^[0-9]+$ ]] && [[ "$h" =~ ^[0-9]+$ ]] && [ "$dom" = "*" ] && [ "$mon" = "*" ] && [[ "$dow" =~ ^[0-7]$ ]]; then
+        [ "$dow" -eq 7 ] && dow=0
+        loc_hm="$(printf '%02d:%02d' "$((10#$h))" "$((10#$m))")"
+        cur_w=$(date +%w)
+        diff=$(( (dow - cur_w + 7) % 7 ))
+        e=$(date -d "$(date -d "+${diff} days" +%F) $loc_hm" +%s)
+        bj_hm="$(date -u -d "@$((e + 28800))" '+%H:%M')"
+        bj_w="$(date -u -d "@$((e + 28800))" '+%w')"
+        echo "   重启频率  : 每周重启一次"
+        echo "   执行时间  : 每${DOW_NAMES[$bj_w]} $bj_hm (北京时间 GMT+8)"
+        echo "   服务器时间: 每${DOW_NAMES[$dow]} $loc_hm ($tz)"
+    else
+        echo "   自定义计划: $1"
+        return
+    fi
+    echo "   原始规则  : $m $h $dom $mon $dow"
+}
+
 # ---------- 安装重启执行脚本 ----------
 install_runner() {
     local src="${SCRIPT_DIR}/restart_runner.sh"
@@ -187,6 +249,7 @@ install_runner() {
         warn "同目录下没有 restart_runner.sh, 自动生成默认执行脚本。"
         cat > "$RUNNER" <<'EOF'
 #!/bin/bash
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 LOG="/var/log/server_restart.log"
 echo "$(date '+%Y-%m-%d %H:%M:%S') [$(hostname)] 定时重启触发, 服务器即将重启..." >> "$LOG"
 sync
@@ -203,7 +266,10 @@ install_plan() {
     backup="${HOME:-/root}/crontab.backup.$(date +%Y%m%d_%H%M%S)"
     crontab -l > "$backup" 2>/dev/null
     ok "原定时计划已备份到: $backup"
-    ( crontab -l 2>/dev/null | grep -v "$RUNNER_NAME"; echo "$cron_line" ) | crontab -
+    if ! ( crontab -l 2>/dev/null | grep -v "$RUNNER_NAME"; echo "$cron_line" ) | crontab -; then
+        err "写入 Cron 失败, 未修改计划。"
+        return 1
+    fi
     ok "新计划已写入 Cron:"
     echo "   $cron_line"
 }
@@ -240,18 +306,10 @@ while :; do
             echo " │ 服务器本地 : $LOCAL_TIME"
             echo " │ Cron 表达式: $CRON_EXPR $RUNNER"
             echo " └────────────────────────────────────"
-            if [ "$DELAY_SECONDS" -ne 0 ] && [ "$PLAN_EPOCH" -le "$(date +%s)" ]; then
-                case "$TYPE" in
-                    1) warn "该分钟已过, 将从下一个整点开始执行。" ;;
-                    2) warn "该时刻已过, 将按每6小时自动顺延到下一个时刻。" ;;
-                    3|4) warn "今天该时刻已过, 将从下一个周期 (明天/3天后) 开始执行。" ;;
-                    5) warn "本周该时刻已过, 将从下周开始执行。" ;;
-                esac
-            fi
             read -r -p " 确认安装? [y/N]: " ans
             case "$ans" in y|Y|yes|YES)
                 install_runner || continue
-                install_plan "$CRON_EXPR $RUNNER >/dev/null 2>&1"
+                install_plan "$CRON_EXPR $RUNNER >/dev/null 2>&1" || continue
                 echo ""
                 ok "安装完成! 之后随时可以:"
                 echo "   打开菜单: sudo restart"
@@ -271,7 +329,9 @@ while :; do
             echo ""
             if crontab -l 2>/dev/null | grep -q "$RUNNER_NAME"; then
                 echo " 当前定时重启计划:"
-                crontab -l | grep "$RUNNER_NAME" | sed 's/^/   /'
+                while IFS= read -r line; do
+                    format_plan "$line"
+                done < <(crontab -l 2>/dev/null | grep "$RUNNER_NAME")
                 echo ""
                 if [ -f "$LOG_FILE" ]; then
                     echo " 最近的重启记录:"
@@ -287,8 +347,11 @@ while :; do
             ;;
         7)
             echo ""
-            crontab -l 2>/dev/null | grep -v "$RUNNER_NAME" | crontab -
-            ok "已取消定时重启计划。"
+            if ( crontab -l 2>/dev/null | grep -v "$RUNNER_NAME" ) | crontab -; then
+                ok "已取消定时重启计划。"
+            else
+                err "取消定时重启计划失败。"
+            fi
             echo "  (执行脚本 $RUNNER 与日志已保留, 重新运行本脚本可再次安装)"
             echo ""
             read -r -p " 按回车返回菜单..." _tmp
