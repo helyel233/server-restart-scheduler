@@ -125,7 +125,7 @@ ask_first_delay() {
     echo "   [8] 18 小时后"
     echo "   [9] 24 小时后"
     while :; do
-        read -r -p " 请输入编号 [1-9]: " c
+        read -r -p " 请输入编号 [1-9]: " c || exit 0
         case "$c" in
             1) DELAY_SECONDS=0;     DELAY_LABEL="立即" ;;
             2) DELAY_SECONDS=300;   DELAY_LABEL="5 分钟后" ;;
@@ -182,7 +182,7 @@ build_plan() {
 install_runner() {
     local src="${SCRIPT_DIR}/restart_runner.sh"
     if [ -f "$src" ]; then
-        cp -f "$src" "$RUNNER"
+        [ "$src" != "$RUNNER" ] && cp -f "$src" "$RUNNER"
     else
         warn "同目录下没有 restart_runner.sh, 自动生成默认执行脚本。"
         cat > "$RUNNER" <<'EOF'
@@ -221,7 +221,7 @@ fi
 while :; do
     show_header
     show_menu
-    read -r -p " 请输入编号: " choice
+    read -r -p " 请输入编号: " choice || exit 0
     case "$choice" in
         1|2|3|4|5)
             TYPE="$choice"
